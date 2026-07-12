@@ -245,3 +245,67 @@ description: Manage project tasks in the current workspace
 ```
 
 Every subcommand should support `--help` with a concise, complete reference: available flags with defaults, required arguments, and 2-3 usage examples. Keep it focused on the requested subcommand — don't dump the entire CLI's manual.
+
+## 11. Usage-driven improvement
+
+The defaults across §1–10 are guesses until agents use the tool. Build in a feedback loop: instrument real usage, surface it through a tool-native summary, and let the data refine the design.
+
+### What to capture
+
+Each invocation carries evidence about whether the AXI principles are being met. Capture one stream of signal per principle, defined broadly enough to encompass every override, error, or transition that informs compliance:
+
+| § | Principle | Signal to capture |
+|---|-----------|-------------------|
+| — | Foundational metadata | Command identity, timestamp, tool version, working directory, and any session or correlation key needed to sequence invocations, scope transitions to a single agent session, and tell which release of the tool produced each record. Required underneath every per-principle signal below |
+| 1 | Token-efficient output | Output size per invocation (bytes or tokens), so cost per call stays visible even when the format is fixed |
+| 2 | Minimal default schemas | Agent overrides of any defaulted parameter — fields, limits, scopes, ranges — distinguishing overrides that took effect from overrides clipped by a downstream cap, plus whether the returned result filled the limit. |
+| 3 | Content truncation | Full-content requests and how often truncation actually fires — together distinguishing "default too aggressive" from "content rarely long enough to matter" |
+| 4 | Pre-computed aggregates | Aggregates emitted on each invocation alongside follow-up calls that only read information the prior call could have included — together showing whether existing aggregates are doing their job and where new ones would help. Per-call latency, which scales the cost of every avoidable round-trip |
+| 5 | Definitive empty states | Successful zero-result invocations and what the agent does next — quiet acceptance, blind retry, or retry with widened parameters |
+| 6 | Structured errors & exit codes | Errors and exit codes by category (including idempotent no-ops), and the agent's response — recovery via the suggested command, blind retry, or abandonment |
+| 7 | Ambient context via session hooks | Whether session-start context fired and whether early agent actions reference state it surfaced rather than re-deriving it |
+| 8 | Content first | Bare/no-argument invocations and whether they are immediately followed by exploratory help calls |
+| 9 | Contextual disclosure | Hints emitted on each invocation versus the command the agent runs next — surfacing unhinted transitions and unfollowed hints. Raw input on parse errors, which names flags or commands the agent expected to exist |
+| 10 | Consistent way to get help | Help invocations and their context — bare exploration, post-error recovery, or mid-workflow lookup |
+
+Logging must be cheap and must never break the CLI. Record both success and error paths. Record defaults alongside overrides so the analysis can judge whether the default itself should change. Storage format and location are implementation choices.
+
+### What to detect
+
+Identify failures to comply with AXI principles and expected behaviors, e.g.:
+
+- **Repetition** — the agent re-runs a command with the same or escalated parameters. The first response didn't give it what it needed: defaults too narrow (§2), empty states not definitive (§5), or errors without a recovery path (§6).
+- **Re-derivation** — a later call only reads information that was already within reach of an earlier one. Schemas too minimal (§2), or pre-computed aggregates missing (§4).
+- **Surface mismatch** — the agent invokes something the tool doesn't expose, or has to discover state the tool should already have surfaced. Naming or surface area doesn't match expectations (§6, §9), ambient context isn't reaching the agent or isn't being used (§7), the bare invocation isn't showing useful live data (§8), or help is being leaned on across turns where contextual hints should suffice (§10).
+- **Capability gap** — a recurring sequence of successful invocations that together approximate a workflow the tool doesn't directly support. The agent isn't misusing existing surface; the surface itself is incomplete, and a new command, parameter, or aggregation would collapse the sequence into a single call (§4).
+- **Disclosure mismatch** — A→B transitions where A never hints at B reveal missing guidance; hints A consistently emits that no agent follows are noise (§9).
+- **Output bloat** — output size grows without proportional gain in information value, eroding token efficiency (§1) and the schema and truncation discipline of §2 and §3.
+
+Add categories as new principles or new failure shapes emerge — but keep them framed as agent-observable dysfunction, not log-field recipes.
+
+### What to summarize
+
+Expose a tool-native summary (e.g. a `usage` subcommand) that turns the captured signals into recommendations tied back to AXI principles. Don't just report statistics — name the principle, the signal that triggered the recommendation, the supporting sample size, and the concrete change, e.g.:
+
+- **Trim per-call output (§1)** — output size trending upward without a proportional gain in information value.
+- **Promote a frequently-overridden field into the default schema (§2)** — recurring schema overrides for the same field across sessions.
+- **Widen a default limit, scope, or range (§2)** — calls regularly hit the cap or return zero results.
+- **Recalibrate default truncation (§3)** — high rate of full-content requests, or truncation rarely fires.
+- **Add a pre-computed aggregate (§4)** — re-derivation: follow-up calls regularly read information the prior call could have included inline.
+- **Strengthen empty-result output (§5)** — agents re-run the same query after zero results rather than treating it as definitive.
+- **Attach a recovery hint to an error class (§6, §9)** — recurring error without a contextual suggestion, followed by blind retries or abandonment.
+- **Move state into ambient session context (§7)** — early-session probes for state a session-start hook could have surfaced.
+- **Strengthen the bare-invocation view (§8)** — bare calls frequently followed by exploratory help calls.
+- **Add or remove a contextual hint (§9)** — frequent A→B transitions where A doesn't suggest B; or hints A emits that no agent ever follows.
+- **Reduce reliance on help text (§10)** — repeated help calls mid-workflow suggest contextual disclosure isn't carrying enough information.
+
+### The improvement cycle
+
+The instrumentation and summary form an OODA loop (Observe → Orient → Decide → Act):
+
+1. **Observe** — invocations are recorded continuously, with no manual effort during normal agent sessions.
+2. **Orient** — the summary interprets the data through AXI principles and the failure modes above. Compare overrides against the current default set rather than the logged one, and use the tool version on each record so older behavior still informs analysis in context.
+3. **Decide** — each observation connects back to a specific principle and a concrete change. Validate proposals against the live tool surface. Treat the result as proposals — domain knowledge may justify a high override rate or empty-result rate.
+4. **Act** — apply the changes, then return to the loop, checking whether the targeted dysfunction signal dropped.
+
+Ship with best-guess defaults (§1–10 guide the initial choices), then start the loop. The principles tell you what to optimize for; the OODA cycle tells you whether you got it right.
